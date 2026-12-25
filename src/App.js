@@ -7,56 +7,149 @@ import {
   ScrollView,
   Image,
   StyleSheet,
+  Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as WebBrowser from 'expo-web-browser';
+import * as Google from 'expo-auth-session/providers/google';
 import AppNavigator from './navigation/AppNavigator';
 import { api } from './services/api';
 import { bluetoothService } from './services/bluetooth';
+import {
+  reloadCurrentUser,
+  resendVerificationEmail,
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGoogleIdToken,
+  signInWithGooglePopup,
+  signOutUser,
+  signUpWithEmail,
+  subscribeToAuthChanges,
+} from './services/auth';
+import { googleAuthConfig, isFirebaseConfigured } from './config/firebase';
 import { colors, radii, shadow } from './utils/theme';
+
+WebBrowser.maybeCompleteAuthSession();
 
 const LOGO = require('./assets/logo.jpg');
 
 export default function App() {
-  // splash -> signin -> (signup -> otp -> elder -> pair -> connected) -> app
+  // splash -> signin -> (signup -> elder -> pair -> connected) -> app
   const [authStep, setAuthStep] = useState('splash');
+  const [authUser, setAuthUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(false);
   const [tab, setTab] = useState('home');
   const [subView, setSubView] = useState(null);
   const [toast, setToast] = useState('');
 
   // Auth form states
-  const [email, setEmail] = useState('priya@example.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
-  const [otp, setOtp] = useState('');
-  const [resetCode, setResetCode] = useState('');
+  const [googleAllowCreate, setGoogleAllowCreate] = useState(false);
 
-  // Add Elder Profile states
-  const [elderName, setElderName] = useState('Amma');
-  const [elderAge, setElderAge] = useState('68');
+  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
+    webClientId: googleAuthConfig.webClientId || 'UNCONFIGURED_WEB_CLIENT_ID',
+    androidClientId: googleAuthConfig.androidClientId || googleAuthConfig.webClientId || 'UNCONFIGURED_ANDROID_CLIENT_ID',
+    iosClientId: googleAuthConfig.iosClientId || googleAuthConfig.webClientId || 'UNCONFIGURED_IOS_CLIENT_ID',
+  });
+
+  // Add Elder Profile states (entered by user, stored in Firestore)
+  const [elderName, setElderName] = useState('');
+  const [elderAge, setElderAge] = useState('');
   const [elderGender, setElderGender] = useState('Female');
-  const [elderRelation, setElderRelation] = useState('Daughter');
+  const [elderRelation, setElderRelation] = useState('');
 
   // Watch pairing state
   const [pairing, setPairing] = useState(false);
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 2400);
+    setTimeout(() => setToast(''), 2800);
   };
 
-  // Auto-advance splash screen after 5 seconds
+  // Listen to Firebase Auth state and load stored Firestore profile
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthChanges((user) => {
+      setAuthUser(user);
+      if (user) {
+        api.loadUserData(user).then(({ elder }) => {
+          if (elder?.name) {
+            setElderName(elder.name);
+            setElderAge(elder.age ? String(elder.age) : '');
+            setElderGender(elder.gender || 'Female');
+            setElderRelation(elder.relation || '');
+          }
+        });
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const routeAfterSignIn = async (user) => {
+    const { hasElderProfile, elder } = await api.loadUserData(user);
+    if (elder?.name) {
+      setElderName(elder.name);
+      setElderAge(elder.age ? String(elder.age) : '');
+      setElderGender(elder.gender || 'Female');
+      setElderRelation(elder.relation || '');
+    }
+    if (!user.emailVerified) {
+      setAuthStep('verify-email');
+      showToast('Please verify your email first');
+      return;
+    }
+    if (hasElderProfile) {
+      setAuthStep('app');
+      navigate('home', null);
+      showToast(`Welcome back, ${user.name}`);
+    } else {
+      setAuthStep('elder');
+      showToast(`Welcome, ${user.name}! Add elder details`);
+    }
+  };
+
+  // Handle native/mobile Google OAuth response
+  useEffect(() => {
+    if (response?.type === 'success') {
+      const idToken = response.params?.id_token;
+      if (!idToken) {
+        showToast('Google sign-in did not return an ID token');
+        return;
+      }
+      setAuthLoading(true);
+      signInWithGoogleIdToken(idToken, { allowCreate: googleAllowCreate })
+        .then((user) => routeAfterSignIn(user))
+        .catch((err) => {
+          showToast(err.message || 'Google sign-in failed');
+        })
+        .finally(() => setAuthLoading(false));
+    } else if (response?.type === 'error') {
+      showToast(response.error?.message || 'Google sign-in cancelled or failed');
+    }
+  }, [response]);
+
+  // Auto-advance splash screen after 3 seconds
   useEffect(() => {
     if (authStep !== 'splash') return;
-    const timer = setTimeout(() => {
-      setAuthStep('signin');
-    }, 5000);
+    const timer = setTimeout(async () => {
+      if (!authUser) {
+        setAuthStep('signin');
+      } else if (!authUser.emailVerified) {
+        setAuthStep('verify-email');
+      } else {
+        const { hasElderProfile } = await api.loadUserData(authUser);
+        setAuthStep(hasElderProfile ? 'app' : 'elder');
+      }
+    }, 3000);
     return () => clearTimeout(timer);
-  }, [authStep]);
+  }, [authStep, authUser]);
 
   const navigate = (nextTab, nextSub = null) => {
     setTab(nextTab);
@@ -64,38 +157,159 @@ export default function App() {
   };
 
   const handleSignIn = async () => {
-    await api.signIn(email);
-    setAuthStep('app');
-    navigate('home', null);
-    showToast(`Welcome back, ${fullName}`);
+    if (!email.trim() || !password) {
+      showToast('Enter email and password');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const user = await signInWithEmail(email, password);
+      await routeAfterSignIn(user);
+    } catch (err) {
+      showToast(err.message || 'Sign in failed');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGoogleAuth = async ({ allowCreate = false } = {}) => {
+    if (!isFirebaseConfigured) {
+      showToast('Add Firebase config to .env first');
+      return;
+    }
+    setGoogleAllowCreate(allowCreate);
+    if (Platform.OS === 'web') {
+      setAuthLoading(true);
+      try {
+        const user = await signInWithGooglePopup({ allowCreate });
+        await routeAfterSignIn(user);
+      } catch (err) {
+        showToast(err.message || 'Google sign-in failed');
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
+
+    if (!googleAuthConfig.webClientId && !googleAuthConfig.androidClientId && !googleAuthConfig.iosClientId) {
+      showToast('Add Google OAuth Client IDs to .env');
+      return;
+    }
+    if (!request) {
+      showToast('Google Sign-In is still initializing');
+      return;
+    }
+    await promptAsync();
   };
 
   const handleSignUp = async () => {
-    await api.signUp({ name: fullName, email });
-    setAuthStep('otp');
-    showToast('6-digit OTP sent to your email');
+    if (!fullName.trim() || !email.trim() || !password) {
+      showToast('Fill in name, email, and password');
+      return;
+    }
+    if (password.length < 6) {
+      showToast('Password must be at least 6 characters');
+      return;
+    }
+    if (password !== confirmPassword) {
+      showToast('Passwords do not match');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const user = await signUpWithEmail({ name: fullName, email, password });
+      api.setAuthenticatedUser(user);
+      setAuthStep('verify-email');
+      showToast('Verification link sent to your email');
+    } catch (err) {
+      showToast(err.message || 'Sign up failed');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
-  const handleVerifyOtp = async () => {
-    await api.verifyOtp(otp || '123456');
-    setAuthStep('elder');
-    showToast('Email verified!');
+  const handleCheckEmailVerified = async () => {
+    setAuthLoading(true);
+    try {
+      const updatedUser = await reloadCurrentUser();
+      setAuthUser(updatedUser);
+      if (updatedUser?.emailVerified) {
+        setAuthStep('elder');
+        showToast('Email verified!');
+      } else {
+        showToast('Not verified yet — please click the link in your email');
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not check verification status');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setAuthLoading(true);
+    try {
+      await resendVerificationEmail();
+      showToast('Verification email resent');
+    } catch (err) {
+      showToast(err.message || 'Could not resend verification email');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   const handleResetPassword = async () => {
-    await api.resetPassword();
-    setAuthStep('signin');
-    showToast('Password updated successfully');
+    if (!email.trim()) {
+      showToast('Enter your email address');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      await sendPasswordReset(email);
+      setAuthStep('signin');
+      showToast('Password reset link sent to your email');
+    } catch (err) {
+      showToast(err.message || 'Could not send reset email');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOutUser();
+    } finally {
+      api.resetSession();
+      setAuthUser(null);
+      setPassword('');
+      setElderName('');
+      setElderAge('');
+      setElderRelation('');
+      setAuthStep('signin');
+      showToast('Signed out');
+    }
   };
 
   const handleSaveElder = async () => {
-    await api.saveElderProfile({
-      name: elderName || 'Amma',
-      age: Number(elderAge) || 68,
-      gender: elderGender,
-      relation: elderRelation,
-    });
-    setAuthStep('pair');
+    if (!elderName.trim()) {
+      showToast('Please enter elder name');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      await api.saveElderProfile({
+        name: elderName.trim(),
+        age: elderAge ? Number(elderAge) : '',
+        gender: elderGender,
+        relation: elderRelation.trim(),
+      });
+      setAuthStep('pair');
+      showToast('Elder profile saved');
+    } catch (err) {
+      showToast(err.message || 'Could not save elder profile');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   const handlePairWatch = async () => {
@@ -169,19 +383,27 @@ export default function App() {
                 </TouchableOpacity>
               </View>
 
-              <TouchableOpacity style={styles.btnPrimary} onPress={handleSignIn}>
-                <Text style={styles.btnTextWhite}>Sign In</Text>
+              <TouchableOpacity
+                style={[styles.btnPrimary, authLoading && styles.btnDisabled]}
+                onPress={handleSignIn}
+                disabled={authLoading}
+              >
+                {authLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnTextWhite}>Sign In</Text>
+                )}
               </TouchableOpacity>
 
               <Text style={styles.orText}>or</Text>
 
-              <TouchableOpacity style={styles.btnSocial} onPress={handleSignIn}>
+              <TouchableOpacity
+                style={[styles.btnSocial, { marginBottom: 0 }, authLoading && styles.btnDisabled]}
+                onPress={() => handleGoogleAuth({ allowCreate: false })}
+                disabled={authLoading}
+              >
                 <Ionicons name="logo-google" size={17} color="#DB4437" />
                 <Text style={styles.socialText}>Continue with Google</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnSocial, { marginBottom: 0 }]} onPress={handleSignIn}>
-                <Ionicons name="logo-apple" size={18} color="#111827" />
-                <Text style={styles.socialText}>Continue with Apple</Text>
               </TouchableOpacity>
             </View>
 
@@ -219,8 +441,27 @@ export default function App() {
               <Text style={styles.label}>Confirm Password</Text>
               <TextInput style={styles.input} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry placeholder="••••••••" />
 
-              <TouchableOpacity style={styles.btnPrimary} onPress={handleSignUp}>
-                <Text style={styles.btnTextWhite}>Sign Up</Text>
+              <TouchableOpacity
+                style={[styles.btnPrimary, authLoading && styles.btnDisabled]}
+                onPress={handleSignUp}
+                disabled={authLoading}
+              >
+                {authLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnTextWhite}>Sign Up</Text>
+                )}
+              </TouchableOpacity>
+
+              <Text style={styles.orText}>or</Text>
+
+              <TouchableOpacity
+                style={[styles.btnSocial, { marginBottom: 0 }, authLoading && styles.btnDisabled]}
+                onPress={() => handleGoogleAuth({ allowCreate: true })}
+                disabled={authLoading}
+              >
+                <Ionicons name="logo-google" size={17} color="#DB4437" />
+                <Text style={styles.socialText}>Sign up with Google</Text>
               </TouchableOpacity>
             </View>
 
@@ -233,40 +474,48 @@ export default function App() {
           </ScrollView>
         )}
 
-        {/* 4. VERIFY EMAIL (OTP) */}
-        {authStep === 'otp' && (
+        {/* 4. VERIFY EMAIL LINK */}
+        {authStep === 'verify-email' && (
           <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
-            <TouchableOpacity style={styles.backBtn} onPress={() => setAuthStep('signup')}>
+            <TouchableOpacity style={styles.backBtn} onPress={handleLogout}>
               <Ionicons name="arrow-back" size={18} color={colors.navy} />
             </TouchableOpacity>
             <Text style={[styles.authTitle, { textAlign: 'left', marginBottom: 12 }]}>Verify your email</Text>
 
             <View style={[styles.heroCard, { backgroundColor: colors.primary }, shadow]}>
-              <Text style={styles.heroTitle}>Enter the OTP</Text>
-              <Text style={styles.heroSub}>6-digit code sent to {email}</Text>
+              <Text style={styles.heroTitle}>Check your inbox</Text>
+              <Text style={styles.heroSub}>
+                We sent a verification link to {authUser?.email || email}
+              </Text>
             </View>
 
             <View style={[styles.card, shadow]}>
-              <Text style={styles.label}>OTP code</Text>
-              <TextInput
-                style={[styles.input, { letterSpacing: 6, textAlign: 'center', fontSize: 18, fontWeight: '700' }]}
-                value={otp}
-                onChangeText={setOtp}
-                placeholder="• • • • • •"
-                keyboardType="number-pad"
-                maxLength={6}
-              />
-              <TouchableOpacity style={styles.btnPrimary} onPress={handleVerifyOtp}>
-                <Text style={styles.btnTextWhite}>Verify and continue</Text>
+              <Text style={[styles.mutedText, { marginBottom: 14, lineHeight: 19 }]}>
+                Open the email from Firebase and tap the verification link, then tap Continue below.
+              </Text>
+              <TouchableOpacity
+                style={[styles.btnPrimary, authLoading && styles.btnDisabled]}
+                onPress={handleCheckEmailVerified}
+                disabled={authLoading}
+              >
+                {authLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnTextWhite}>I&apos;ve Verified — Continue</Text>
+                )}
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.btnOutline, { marginTop: 8 }]} onPress={() => showToast('New OTP sent (demo: 123456)')}>
-                <Text style={styles.btnTextNavy}>Resend code</Text>
+              <TouchableOpacity
+                style={[styles.btnOutline, { marginTop: 8 }]}
+                onPress={handleResendVerification}
+                disabled={authLoading}
+              >
+                <Text style={styles.btnTextNavy}>Resend Verification Email</Text>
               </TouchableOpacity>
             </View>
           </ScrollView>
         )}
 
-        {/* 5. RESET PASSWORD */}
+        {/* 5. RESET PASSWORD (via Firebase Email Link) */}
         {authStep === 'reset' && (
           <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
             <TouchableOpacity style={styles.backBtn} onPress={() => setAuthStep('signin')}>
@@ -276,20 +525,24 @@ export default function App() {
 
             <View style={[styles.card, shadow]}>
               <Text style={styles.label}>Email</Text>
-              <TextInput style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none" />
-              <TouchableOpacity style={[styles.btnWarning, { marginBottom: 12 }]} onPress={() => showToast('Reset code sent to email')}>
-                <Text style={styles.btnTextDark}>Send reset code</Text>
-              </TouchableOpacity>
-
-              <Text style={styles.label}>Reset code</Text>
-              <TextInput style={styles.input} value={resetCode} onChangeText={setResetCode} placeholder="• • • • • •" keyboardType="number-pad" />
-              <Text style={styles.label}>New password</Text>
-              <TextInput style={styles.input} value={password} onChangeText={setPassword} secureTextEntry placeholder="••••••••" />
-              <Text style={styles.label}>Confirm password</Text>
-              <TextInput style={styles.input} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry placeholder="••••••••" />
-
-              <TouchableOpacity style={styles.btnPrimary} onPress={handleResetPassword}>
-                <Text style={styles.btnTextWhite}>Update password</Text>
+              <TextInput
+                style={styles.input}
+                value={email}
+                onChangeText={setEmail}
+                placeholder="you@example.com"
+                autoCapitalize="none"
+                keyboardType="email-address"
+              />
+              <TouchableOpacity
+                style={[styles.btnPrimary, authLoading && styles.btnDisabled]}
+                onPress={handleResetPassword}
+                disabled={authLoading}
+              >
+                {authLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnTextWhite}>Send Reset Link</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -298,7 +551,7 @@ export default function App() {
         {/* 6. ADD ELDER PROFILE */}
         {authStep === 'elder' && (
           <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
-            <TouchableOpacity style={styles.backBtn} onPress={() => setAuthStep('otp')}>
+            <TouchableOpacity style={styles.backBtn} onPress={() => setAuthStep('verify-email')}>
               <Ionicons name="arrow-back" size={18} color={colors.navy} />
             </TouchableOpacity>
             <Text style={[styles.authTitle, { textAlign: 'left' }]}>Add Elder Profile</Text>
@@ -311,10 +564,10 @@ export default function App() {
               </View>
 
               <Text style={styles.label}>Name</Text>
-              <TextInput style={styles.input} value={elderName} onChangeText={setElderName} placeholder="e.g. Amma" />
+              <TextInput style={styles.input} value={elderName} onChangeText={setElderName} placeholder="Enter elder's name" />
 
               <Text style={styles.label}>Age</Text>
-              <TextInput style={styles.input} value={elderAge} onChangeText={setElderAge} keyboardType="number-pad" placeholder="60 - 90" />
+              <TextInput style={styles.input} value={elderAge} onChangeText={setElderAge} keyboardType="number-pad" placeholder="e.g. 68" />
 
               <Text style={styles.label}>Gender</Text>
               <View style={styles.genderRow}>
@@ -330,10 +583,18 @@ export default function App() {
               </View>
 
               <Text style={styles.label}>Relation</Text>
-              <TextInput style={styles.input} value={elderRelation} onChangeText={setElderRelation} placeholder="Daughter" />
+              <TextInput style={styles.input} value={elderRelation} onChangeText={setElderRelation} placeholder="e.g. Daughter / Son" />
 
-              <TouchableOpacity style={styles.btnPrimary} onPress={handleSaveElder}>
-                <Text style={styles.btnTextWhite}>Next →</Text>
+              <TouchableOpacity
+                style={[styles.btnPrimary, authLoading && styles.btnDisabled]}
+                onPress={handleSaveElder}
+                disabled={authLoading}
+              >
+                {authLoading ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.btnTextWhite}>Next →</Text>
+                )}
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -387,7 +648,7 @@ export default function App() {
               </Text>
               <View style={styles.linkedPill}>
                 <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success }} />
-                <Text style={{ fontWeight: '700', color: colors.navy }}>{elderName || 'Amma'} • Connected</Text>
+                <Text style={{ fontWeight: '700', color: colors.navy }}>{elderName || 'Elder'} • Connected</Text>
               </View>
             </View>
             <TouchableOpacity
@@ -403,7 +664,7 @@ export default function App() {
           </View>
         )}
 
-        {/* 9. MAIN APP */}
+        {/* 8. MAIN APP */}
         {authStep === 'app' && (
           <AppNavigator
             tab={tab}
@@ -411,7 +672,7 @@ export default function App() {
             navigate={navigate}
             setSubView={setSubView}
             showToast={showToast}
-            onLogout={() => setAuthStep('signin')}
+            onLogout={handleLogout}
           />
         )}
 
@@ -530,6 +791,7 @@ const styles = StyleSheet.create({
   mutedText: { fontSize: 12.5, color: colors.muted },
   orText: { textAlign: 'center', color: colors.muted, fontSize: 12, marginVertical: 10 },
   btnPrimary: { backgroundColor: colors.primary, borderRadius: radii.btn, paddingVertical: 13, alignItems: 'center' },
+  btnDisabled: { opacity: 0.65 },
   btnWarning: { backgroundColor: '#F5D84C', borderRadius: radii.btn, paddingVertical: 12, alignItems: 'center' },
   btnOutline: {
     backgroundColor: '#FFFFFF',

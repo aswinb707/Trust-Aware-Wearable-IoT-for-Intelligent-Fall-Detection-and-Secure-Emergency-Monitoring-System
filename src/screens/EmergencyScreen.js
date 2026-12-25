@@ -11,7 +11,9 @@ export default function EmergencyScreen({ subView, setSubView, navigate, showToa
   const [filter, setFilter] = useState('All');
   const [countdown, setCountdown] = useState(45);
   const [feedbackType, setFeedbackType] = useState('False alarm');
-  const [feedbackNote, setFeedbackNote] = useState('Amma sat down quickly');
+  const [feedbackNote, setFeedbackNote] = useState('');
+  const [elderName, setElderName] = useState('Elder');
+  const [caregiverName, setCaregiverName] = useState('Caregiver');
 
   const active = subView || 'list';
 
@@ -19,6 +21,12 @@ export default function EmergencyScreen({ subView, setSubView, navigate, showToa
     api.getAlerts().then((res) => {
       setAlerts(res.alerts);
       setFallHistory(res.fallHistory);
+    });
+    api.getElderProfile().then((e) => {
+      if (e?.name) setElderName(e.name);
+    });
+    api.getUserProfile().then((u) => {
+      if (u?.name) setCaregiverName(u.name);
     });
   }, [active]);
 
@@ -45,21 +53,21 @@ export default function EmergencyScreen({ subView, setSubView, navigate, showToa
             <Text style={styles.heroTitle}>Fall detected</Text>
             <View style={styles.critPill}><Text style={styles.critText}>Critical</Text></View>
           </View>
-          <Text style={styles.heroSub}>Amma • 10:24 AM • Home • HMAC verified</Text>
+          <Text style={styles.heroSub}>{elderName} • 10:24 AM • Home • HMAC verified</Text>
         </View>
 
         <View style={[styles.card, shadow]}>
           <Text style={styles.cardTitle}>Status</Text>
-          <SensorStatusCard iconName="checkmark-circle" colorClass="green" title="Alert sent to Priya" subtitle="10:24 AM • Push + SMS" />
-          <SensorStatusCard iconName="time" colorClass="yellow" title={`Escalates to Ramesh in 00:${String(countdown).padStart(2, '0')}`} subtitle="Secondary caretaker" />
+          <SensorStatusCard iconName="checkmark-circle" colorClass="green" title={`Alert sent to ${caregiverName}`} subtitle="10:24 AM • Push + SMS" />
+          <SensorStatusCard iconName="time" colorClass="yellow" title={`Escalates to secondary contact in 00:${String(countdown).padStart(2, '0')}`} subtitle="Secondary caretaker" />
           <SensorStatusCard iconName="close-circle" colorClass="red" title="Bracelet cancel button" subtitle="Not pressed during cancel window" />
         </View>
 
         <TouchableOpacity style={styles.btnPrimary} onPress={async () => { if (alerts[0]) await api.acknowledgeAlert(alerts[0].id); showToast('Alert acknowledged & logged'); setSubView('list'); }}>
           <Text style={styles.btnTextWhite}>Acknowledge alert</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.btnWarning} onPress={() => showToast('Calling Amma...')}>
-          <Text style={styles.btnTextDark}>Call Amma</Text>
+        <TouchableOpacity style={styles.btnWarning} onPress={() => showToast(`Calling ${elderName}...`)}>
+          <Text style={styles.btnTextDark}>Call {elderName}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.btnDanger} onPress={() => showToast('Calling emergency contacts...')}>
           <Text style={styles.btnTextWhite}>Call emergency contacts</Text>

@@ -8,15 +8,35 @@ import HealthStatusScreen from './HealthStatusScreen';
 
 export default function SettingsScreen({ subView, setSubView, showToast, onLogout }) {
   const [careCircle, setCareCircle] = useState([]);
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberPhone, setNewMemberPhone] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState('Responder');
   const [thresholds, setThresholds] = useState({ hrMin: 60, hrMax: 100, spo2Min: 92, skinTempMax: 37.5, roomTempMax: 40 });
-  const [elder, setElder] = useState({ name: 'Amma', age: '68', bloodGroup: 'O+', address: '123, Anna Nagar, Chennai' });
+  const [userProfile, setUserProfile] = useState({ name: '', email: '', phone: '' });
+  const [elder, setElder] = useState({ name: '', age: '', relation: '', bloodGroup: '', address: '' });
   const [reportRange, setReportRange] = useState('Weekly');
   const active = subView || 'menu';
 
   useEffect(() => {
     api.getCareCircle().then(setCareCircle);
     api.getThresholds().then(setThresholds);
-  }, []);
+    api.getUserProfile().then((u) =>
+      setUserProfile({
+        name: u.name || '',
+        email: u.email || '',
+        phone: u.phone || '',
+      })
+    );
+    api.getElderProfile().then((e) =>
+      setElder({
+        name: e.name || '',
+        age: e.age ? String(e.age) : '',
+        relation: e.relation || '',
+        bloodGroup: e.bloodGroup || '',
+        address: e.address || '',
+      })
+    );
+  }, [subView]);
 
   if (active === 'bracelet' || active === 'smarthome' || active === 'connect-devices') {
     return <DeviceStatusScreen mode={active} onBack={() => setSubView('menu')} showToast={showToast} />;
@@ -26,46 +46,128 @@ export default function SettingsScreen({ subView, setSubView, showToast, onLogou
   }
 
   if (active === 'care-circle') {
+    const handleAddMember = async () => {
+      if (!newMemberName.trim() || !newMemberPhone.trim()) {
+        showToast('Enter contact name and phone number');
+        return;
+      }
+      const res = await api.addCareMember({
+        name: newMemberName.trim(),
+        phone: newMemberPhone.trim(),
+        role: newMemberRole,
+      });
+      setCareCircle(res.careCircle);
+      setNewMemberName('');
+      setNewMemberPhone('');
+      showToast('Contact saved');
+    };
+
+    const handleRemoveMember = async (id) => {
+      const res = await api.removeCareMember(id);
+      setCareCircle(res.careCircle);
+      showToast('Contact removed');
+    };
+
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <TouchableOpacity style={styles.backBtn} onPress={() => setSubView('menu')}><Ionicons name="arrow-back" size={18} color={colors.navy} /></TouchableOpacity>
           <Text style={styles.title}>Care Circle</Text>
         </View>
         <View style={[styles.card, shadow]}>
-          {careCircle.map((m, idx) => (
-            <View style={styles.listRow} key={m.id}>
-              <View style={styles.left}>
-                <View style={styles.numBox}><Text style={styles.numText}>{idx + 1}</Text></View>
-                <View><Text style={styles.rowTitle}>{m.name}</Text><Text style={styles.rowSub}>{m.phone}</Text></View>
-              </View>
-              <Text style={styles.roleBadge}>{m.role}</Text>
+          {careCircle.length === 0 ? (
+            <View style={{ paddingVertical: 14 }}>
+              <Text style={styles.rowSub}>No contacts added yet.</Text>
             </View>
-          ))}
+          ) : (
+            careCircle.map((m, idx) => (
+              <View style={[styles.listRow, idx === careCircle.length - 1 && { borderBottomWidth: 0 }]} key={m.id}>
+                <View style={styles.left}>
+                  <View style={styles.numBox}><Text style={styles.numText}>{idx + 1}</Text></View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowTitle}>{m.name}</Text>
+                    <Text style={styles.rowSub}>{m.phone}</Text>
+                  </View>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={styles.roleBadge}>{m.role}</Text>
+                  {m.id !== 'c1' && (
+                    <TouchableOpacity onPress={() => handleRemoveMember(m.id)}>
+                      <Ionicons name="trash-outline" size={16} color={colors.danger} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+            ))
+          )}
         </View>
-        <TouchableOpacity style={styles.btnPrimary} onPress={() => showToast('Invite link sent (demo)')}>
-          <Text style={styles.btnTextWhite}>+ Invite family member</Text>
-        </TouchableOpacity>
+
+        <View style={[styles.card, shadow, { paddingVertical: 14 }]}>
+          <Text style={[styles.rowTitle, { marginBottom: 10 }]}>Add contact</Text>
+          <Text style={styles.label}>Name</Text>
+          <TextInput
+            style={styles.input}
+            value={newMemberName}
+            onChangeText={setNewMemberName}
+            placeholder="e.g. Father / Sister / Doctor"
+          />
+          <Text style={styles.label}>Phone number</Text>
+          <TextInput
+            style={styles.input}
+            value={newMemberPhone}
+            onChangeText={setNewMemberPhone}
+            placeholder="e.g. +91 98765 43210"
+            keyboardType="phone-pad"
+          />
+          <Text style={styles.label}>Role</Text>
+          <View style={styles.pillBar}>
+            {['Responder', 'Viewer', 'Admin'].map((r) => (
+              <TouchableOpacity
+                key={r}
+                style={[styles.pillTab, newMemberRole === r && styles.pillTabActive]}
+                onPress={() => setNewMemberRole(r)}
+              >
+                <Text style={[styles.pillText, newMemberRole === r && styles.pillTextActive]}>{r}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <TouchableOpacity style={styles.btnPrimary} onPress={handleAddMember}>
+            <Text style={styles.btnTextWhite}>+ Save contact</Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
     );
   }
 
   if (active === 'elder-profile') {
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <TouchableOpacity style={styles.backBtn} onPress={() => setSubView('menu')}><Ionicons name="arrow-back" size={18} color={colors.navy} /></TouchableOpacity>
           <Text style={styles.title}>Elder Profile</Text>
         </View>
         <View style={[styles.card, shadow]}>
           <Text style={styles.label}>Name</Text>
-          <TextInput style={styles.input} value={elder.name} onChangeText={(v) => setElder({ ...elder, name: v })} />
+          <TextInput style={styles.input} value={elder.name} onChangeText={(v) => setElder({ ...elder, name: v })} placeholder="Enter elder's name" />
+          <Text style={styles.label}>Age</Text>
+          <TextInput style={styles.input} value={elder.age} onChangeText={(v) => setElder({ ...elder, age: v })} keyboardType="number-pad" placeholder="e.g. 68" />
+          <Text style={styles.label}>Relation</Text>
+          <TextInput style={styles.input} value={elder.relation} onChangeText={(v) => setElder({ ...elder, relation: v })} placeholder="e.g. Daughter / Son" />
           <Text style={styles.label}>Blood group</Text>
-          <TextInput style={styles.input} value={elder.bloodGroup} onChangeText={(v) => setElder({ ...elder, bloodGroup: v })} />
+          <TextInput style={styles.input} value={elder.bloodGroup} onChangeText={(v) => setElder({ ...elder, bloodGroup: v })} placeholder="e.g. O+" />
           <Text style={styles.label}>Home address</Text>
-          <TextInput style={styles.input} value={elder.address} onChangeText={(v) => setElder({ ...elder, address: v })} />
+          <TextInput style={styles.input} value={elder.address} onChangeText={(v) => setElder({ ...elder, address: v })} placeholder="Enter home address" />
         </View>
-        <TouchableOpacity style={styles.btnPrimary} onPress={() => { api.saveElderProfile(elder); showToast('Elder profile saved'); }}>
+        <TouchableOpacity
+          style={styles.btnPrimary}
+          onPress={async () => {
+            await api.saveElderProfile({
+              ...elder,
+              age: elder.age ? Number(elder.age) : '',
+            });
+            showToast('Elder profile saved');
+          }}
+        >
           <Text style={styles.btnTextWhite}>Save profile</Text>
         </TouchableOpacity>
       </ScrollView>
@@ -95,10 +197,46 @@ export default function SettingsScreen({ subView, setSubView, showToast, onLogou
 
   if (active === 'privacy') {
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.headerRow}>
           <TouchableOpacity style={styles.backBtn} onPress={() => setSubView('menu')}><Ionicons name="arrow-back" size={18} color={colors.navy} /></TouchableOpacity>
           <Text style={styles.title}>Settings & Privacy</Text>
+        </View>
+        <View style={[styles.card, shadow, { paddingVertical: 14 }]}>
+          <Text style={[styles.rowTitle, { marginBottom: 10 }]}>Your Profile</Text>
+          <Text style={styles.label}>Name</Text>
+          <TextInput
+            style={styles.input}
+            value={userProfile.name}
+            onChangeText={(v) => setUserProfile({ ...userProfile, name: v })}
+            placeholder="Your name"
+          />
+          <Text style={styles.label}>Email</Text>
+          <TextInput
+            style={[styles.input, { backgroundColor: '#F3F6FA', color: colors.muted }]}
+            value={userProfile.email}
+            editable={false}
+          />
+          <Text style={styles.label}>Phone number</Text>
+          <TextInput
+            style={styles.input}
+            value={userProfile.phone}
+            onChangeText={(v) => setUserProfile({ ...userProfile, phone: v })}
+            placeholder="Your phone number"
+            keyboardType="phone-pad"
+          />
+          <TouchableOpacity
+            style={styles.btnPrimary}
+            onPress={async () => {
+              await api.saveUserProfile({
+                name: userProfile.name.trim(),
+                phone: userProfile.phone.trim(),
+              });
+              showToast('Your profile saved');
+            }}
+          >
+            <Text style={styles.btnTextWhite}>Save my profile</Text>
+          </TouchableOpacity>
         </View>
         <View style={[styles.card, shadow]}>
           <View style={styles.listRow}><View><Text style={styles.rowTitle}>Heart rate</Text><Text style={styles.rowSub}>{thresholds.hrMin}–{thresholds.hrMax} bpm</Text></View></View>
@@ -127,8 +265,18 @@ export default function SettingsScreen({ subView, setSubView, showToast, onLogou
       <Text style={styles.title}>More</Text>
       <Text style={styles.sectionLabel}>People</Text>
       <View style={[styles.card, shadow]}>
-        <Row icon="person" title="Elder profile" sub="Amma, 68" target="elder-profile" />
-        <Row icon="people" title="Care circle & contacts" sub="3 members" target="care-circle" />
+        <Row
+          icon="person"
+          title="Elder profile"
+          sub={elder.name ? `${elder.name}${elder.age ? `, ${elder.age}` : ''}` : 'Tap to add details'}
+          target="elder-profile"
+        />
+        <Row
+          icon="people"
+          title="Care circle & contacts"
+          sub={`${careCircle.length} member${careCircle.length === 1 ? '' : 's'}`}
+          target="care-circle"
+        />
       </View>
       <Text style={styles.sectionLabel}>Safety</Text>
       <View style={[styles.card, shadow]}>

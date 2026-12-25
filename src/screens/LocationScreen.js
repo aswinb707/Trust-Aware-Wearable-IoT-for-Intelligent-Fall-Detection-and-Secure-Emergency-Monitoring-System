@@ -8,11 +8,15 @@ import SensorStatusCard from '../components/SensorStatusCard';
 
 export default function LocationScreen({ showToast }) {
   const [loc, setLoc] = useState(null);
+  const [elderName, setElderName] = useState('Elder');
   const [showHistory, setShowHistory] = useState(false);
   const [range, setRange] = useState('Today');
 
   useEffect(() => {
     api.getLocation().then(setLoc);
+    api.getElderProfile().then((e) => {
+      if (e?.name) setElderName(e.name);
+    });
   }, []);
 
   if (!loc) return <View style={styles.loading}><Text style={{ color: colors.muted }}>Loading GPS gateway...</Text></View>;
@@ -47,16 +51,16 @@ export default function LocationScreen({ showToast }) {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Text style={[styles.title, { marginBottom: 12 }]}>Live Location</Text>
-      <LocationTracker area={`Amma • ${loc.area}`} zone={loc.zone} lat={loc.lat} lng={loc.lng} />
+      <LocationTracker area={`${elderName} • ${loc.area}`} zone={loc.zone} lat={loc.lat} lng={loc.lng} />
       <View style={[styles.card, shadow]}>
         <SensorStatusCard iconName="navigate" colorClass="blue" title={`${loc.lat.toFixed(4)}° N, ${loc.lng.toFixed(4)}° E`} subtitle="Latitude, longitude (Phone GPS)" />
         <SensorStatusCard iconName="time" colorClass="teal" title={`Last known: ${loc.lastKnown}`} subtitle={loc.timestamp} />
       </View>
       <TouchableOpacity style={styles.btnPrimary} onPress={() => showToast('Opening turn-by-turn navigation...')}>
-        <Text style={styles.btnTextWhite}>Navigate to Amma</Text>
+        <Text style={styles.btnTextWhite}>Navigate to {elderName}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={styles.btnWarning} onPress={() => showToast('Calling Amma...')}>
-        <Text style={styles.btnTextDark}>Call Amma</Text>
+      <TouchableOpacity style={styles.btnWarning} onPress={() => showToast(`Calling ${elderName}...`)}>
+        <Text style={styles.btnTextDark}>Call {elderName}</Text>
       </TouchableOpacity>
       <TouchableOpacity style={styles.btnOutline} onPress={() => setShowHistory(true)}>
         <Text style={styles.btnTextNavy}>Location history</Text>

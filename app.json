@@ -2,6 +2,7 @@
   "expo": {
     "name": "AuraSafe",
     "slug": "aurasafe",
+    "scheme": "aurasafe",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",

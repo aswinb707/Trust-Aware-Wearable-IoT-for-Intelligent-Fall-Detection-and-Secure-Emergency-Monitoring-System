@@ -1,27 +1,33 @@
-// Dummy backend API endpoints for AuraSafe Frontend
-// Matches the REST API architecture described in the PPT (ESP32-C3 -> BLE -> PWA -> Cloud Backend)
+// API and Firestore persistence for AuraSafe Frontend
+// User, elder profile, and care circle contacts are stored in Firestore per authenticated user.
+// Watch/sensor telemetry remains dummy data until the ESP32-C3 hardware is connected.
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { db } from '../config/firebase';
 
 const delay = (ms = 220) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const createEmptyElder = () => ({
+  name: '',
+  age: '',
+  gender: 'Female',
+  bloodGroup: '',
+  relation: '',
+  address: '',
+  notes: '',
+  status: 'safe',
+  lastLocation: 'At home',
+  lastSync: 'Just now',
+});
+
 const mockDb = {
+  uid: null,
   user: {
-    name: 'Priya',
-    email: 'priya@example.com',
-    phone: '+91 98765 43210',
+    name: '',
+    email: '',
+    phone: '',
     role: 'Admin',
   },
-  elder: {
-    name: 'Amma',
-    age: 68,
-    gender: 'Female',
-    bloodGroup: 'O+',
-    relation: 'Daughter',
-    address: '123, Anna Nagar, Chennai',
-    notes: 'Mild hypertension; morning walk 7:10 AM at Tower Park',
-    status: 'safe',
-    lastLocation: 'At home',
-    lastSync: '10:24 AM',
-  },
+  elder: createEmptyElder(),
   vitals: {
     heartRate: 72,
     spo2: 98,
@@ -80,7 +86,7 @@ const mockDb = {
       time: '10:24 AM • not acknowledged',
       severity: 'Critical',
       open: true,
-      detail: 'Amma • 10:24 AM • Home',
+      detail: '10:24 AM • Home',
       verified: true,
       hmac: 'HMAC-SHA-256 verified',
     },
@@ -96,7 +102,7 @@ const mockDb = {
     {
       id: 'a3',
       title: 'Abnormal heart rate',
-      time: 'Acknowledged by Ramesh',
+      time: 'Acknowledged by caregiver',
       severity: 'Warning',
       open: true,
       detail: 'HR 118 bpm yesterday 6 PM',
@@ -113,7 +119,7 @@ const mockDb = {
     },
   ],
   fallHistory: [
-    { id: 'f1', date: '24 Dec, 10:24 AM', note: 'Acknowledged by Priya', status: 'Open', severity: 'Critical' },
+    { id: 'f1', date: '24 Dec, 10:24 AM', note: 'Acknowledged by caregiver', status: 'Open', severity: 'Critical' },
     { id: 'f2', date: '10 Dec, 4:02 PM', note: 'Cancelled on bracelet', status: 'Cancelled', severity: 'Normal' },
     { id: 'f3', date: '2 Nov, 7:15 AM', note: 'False alarm', status: 'Resolved', severity: 'Normal' },
   ],
@@ -133,11 +139,7 @@ const mockDb = {
       { id: 'i3', title: 'Strap tamper', sub: '18 Dec • resolved', severity: 'Low' },
     ],
   },
-  careCircle: [
-    { id: 'c1', name: 'Priya • Daughter', phone: '+91 98765 43210', role: 'Admin' },
-    { id: 'c2', name: 'Ramesh • Son', phone: '+91 87654 32109', role: 'Responder' },
-    { id: 'c3', name: 'Dr. Meena', phone: '+91 91234 56789', role: 'Viewer' },
-  ],
+  careCircle: [],
   thresholds: {
     hrMin: 60,
     hrMax: 100,
@@ -172,23 +174,103 @@ const mockDb = {
   },
 };
 
+async function persistUserDoc() {
+  if (!db || !mockDb.uid) return;
+  const writePromise = setDoc(
+    doc(db, 'users', mockDb.uid),
+    {
+      user: mockDb.user,
+      elder: mockDb.elder,
+      careCircle: mockDb.careCircle,
+      thresholds: mockDb.thresholds,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+  const timeoutPromise = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('Firestore write timed out')), 3000)
+  );
+  try {
+    await Promise.race([writePromise, timeoutPromise]);
+  } catch (err) {
+    console.warn('Could not persist user doc to Firestore:', err?.message || err);
+  }
+}
+
 export const api = {
-  // Auth
-  async signIn(email) {
-    await delay(300);
-    return { ok: true, user: { ...mockDb.user, email: email || mockDb.user.email }, token: 'dummy-jwt-token' };
+  // Sync authenticated Firebase user into local session state
+  setAuthenticatedUser(user) {
+    if (!user) return;
+    mockDb.uid = user.uid || mockDb.uid;
+    mockDb.user.name = user.name || mockDb.user.name;
+    mockDb.user.email = user.email || mockDb.user.email;
   },
-  async signUp(data) {
-    await delay(300);
-    return { ok: true, user: { ...mockDb.user, name: data.name || 'Priya', email: data.email } };
+  async loadUserData(user) {
+    if (!user?.uid) {
+      return { hasElderProfile: Boolean(mockDb.elder.name?.trim()) };
+    }
+    mockDb.uid = user.uid;
+    mockDb.user = {
+      name: user.name || '',
+      email: user.email || '',
+      phone: '',
+      role: 'Admin',
+    };
+    mockDb.elder = createEmptyElder();
+    mockDb.careCircle = [
+      { id: 'c1', name: user.name || 'Caregiver', phone: user.email || '', role: 'Admin' },
+    ];
+
+    if (db) {
+      try {
+        const snap = await getDoc(doc(db, 'users', user.uid));
+        if (snap.exists()) {
+          const saved = snap.data();
+          if (saved.user) {
+            mockDb.user = { ...mockDb.user, ...saved.user };
+          }
+          if (saved.elder) {
+            mockDb.elder = { ...createEmptyElder(), ...saved.elder };
+          }
+          if (Array.isArray(saved.careCircle) && saved.careCircle.length > 0) {
+            mockDb.careCircle = saved.careCircle;
+          }
+          if (saved.thresholds) {
+            mockDb.thresholds = { ...mockDb.thresholds, ...saved.thresholds };
+          }
+        }
+      } catch (err) {
+        console.warn('Could not load Firestore user profile:', err);
+      }
+    }
+
+    return {
+      hasElderProfile: Boolean(mockDb.elder.name?.trim()),
+      elder: { ...mockDb.elder },
+      user: { ...mockDb.user },
+    };
   },
-  async verifyOtp(code) {
-    await delay(250);
-    return { ok: true, verified: code.length >= 4 };
+  resetSession() {
+    mockDb.uid = null;
+    mockDb.user = { name: '', email: '', phone: '', role: 'Admin' };
+    mockDb.elder = createEmptyElder();
+    mockDb.careCircle = [];
   },
-  async resetPassword() {
-    await delay(250);
-    return { ok: true, message: 'Password updated successfully' };
+  async getUserProfile() {
+    return { ...mockDb.user };
+  },
+  async saveUserProfile(profile) {
+    Object.assign(mockDb.user, profile);
+    const admin = mockDb.careCircle.find((m) => m.id === 'c1');
+    if (admin) {
+      if (profile.name) admin.name = profile.name;
+      if (profile.phone) admin.phone = profile.phone;
+    }
+    await persistUserDoc();
+    return { ok: true, user: { ...mockDb.user } };
+  },
+  async getElderProfile() {
+    return { ...mockDb.elder };
   },
 
   // Dashboard / Vitals
@@ -263,22 +345,28 @@ export const api = {
     return [...mockDb.careCircle];
   },
   async addCareMember(member) {
-    await delay(200);
-    mockDb.careCircle.push({ id: `c-${Date.now()}`, ...member });
-    return { ok: true };
+    const newMember = { id: `c-${Date.now()}`, ...member };
+    mockDb.careCircle.push(newMember);
+    await persistUserDoc();
+    return { ok: true, member: newMember, careCircle: [...mockDb.careCircle] };
+  },
+  async removeCareMember(id) {
+    mockDb.careCircle = mockDb.careCircle.filter((m) => m.id !== id);
+    await persistUserDoc();
+    return { ok: true, careCircle: [...mockDb.careCircle] };
   },
   async getThresholds() {
     await delay(120);
     return { ...mockDb.thresholds };
   },
   async saveThresholds(next) {
-    await delay(200);
     Object.assign(mockDb.thresholds, next);
+    await persistUserDoc();
     return { ok: true, thresholds: { ...mockDb.thresholds } };
   },
   async saveElderProfile(profile) {
-    await delay(200);
     Object.assign(mockDb.elder, profile);
+    await persistUserDoc();
     return { ok: true, elder: { ...mockDb.elder } };
   },
 
