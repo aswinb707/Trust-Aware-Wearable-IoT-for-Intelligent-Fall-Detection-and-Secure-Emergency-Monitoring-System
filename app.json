@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "AuraSafe",
+    "slug": "aurasafe",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#2f69c8"
+    },
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#2f69c8"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
